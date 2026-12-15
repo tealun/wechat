@@ -1,56 +1,21 @@
 <?php
 
-/*
- * This file is part of the overtrue/wechat.
- *
- * (c) overtrue <i@overtrue.me>
- *
- * This source file is subject to the MIT license that is bundled
- * with this source code in the file LICENSE.
- */
+declare(strict_types=1);
 
 namespace EasyWeChat\Tests;
 
-use EasyWeChat\Kernel\AccessToken;
-use EasyWeChat\Kernel\ServiceContainer;
+use EasyWeChat\Kernel\Encryptor;
+use EasyWeChat\Kernel\Support\Xml;
+use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\TestCase as BaseTestCase;
 
-/**
- * class TestCase.
- */
 class TestCase extends BaseTestCase
 {
     /**
-     * Create API Client mock object.
-     *
-     * @param string                                   $name
-     * @param array|string                             $methods
-     * @param \EasyWeChat\Kernel\ServiceContainer|null $app
-     *
-     * @return \Mockery\Mock
-     */
-    public function mockApiClient($name, $methods = [], ServiceContainer $app = null)
-    {
-        $methods = implode(',', array_merge([
-            'httpGet', 'httpPost', 'httpPostJson', 'httpUpload',
-            'request', 'requestRaw', 'requestArray', 'registerMiddlewares',
-        ], (array) $methods));
-
-        $client = \Mockery::mock($name."[{$methods}]", [
-                $app ?? \Mockery::mock(ServiceContainer::class),
-                \Mockery::mock(AccessToken::class), ]
-        )->shouldAllowMockingProtectedMethods();
-        $client->allows()->registerHttpMiddlewares()->andReturnNull();
-
-        return $client;
-    }
-
-    /**
      * Tear down the test case.
      */
-    public function tearDown()
+    protected function tearDown(): void
     {
-        $this->finish();
         parent::tearDown();
         if ($container = \Mockery::getContainer()) {
             $this->addToAssertionCount($container->Mockery_getExpectationCount());
@@ -58,11 +23,17 @@ class TestCase extends BaseTestCase
         \Mockery::close();
     }
 
-    /**
-     * Run extra tear down code.
-     */
-    protected function finish()
+    public function createEncryptedXmlMessageRequest($plainMessageXml, Encryptor $encryptor, array $query = []): ServerRequest
     {
-        // call more tear down methods
+        $body = $encryptor->encrypt($plainMessageXml);
+
+        $xml = Xml::parse($body);
+
+        return (new ServerRequest('POST', 'http://easywechat.com/server', [], $body))->withQueryParams([
+            'msg_signature' => $xml['MsgSignature'],
+            'timestamp' => $xml['TimeStamp'],
+            'nonce' => $xml['Nonce'],
+            ...$query,
+        ]);
     }
 }

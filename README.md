@@ -1,92 +1,63 @@
-<img align="right" width="100" src="https://user-images.githubusercontent.com/1472352/49656357-1e874080-fa78-11e8-80ea-69e2103345cf.png" alt="EasyWeChat Logo"/>
+# [EasyWeChat](https://easywechat.com)
 
-<h1 align="left"><a href="https://www.easywechat.com">EasyWeChat</a></h1>
+📦 一个 PHP 微信开发 SDK，开源 SaaS 平台提供商 [微擎](https://www.w7.cc/) 旗下开源产品。
 
-📦 It is probably the best SDK in the world for developing Wechat App.
+[![Test Status](https://github.com/w7corp/easywechat/workflows/Test/badge.svg)](https://github.com/w7corp/easywechat/actions)
+[![Lint Status](https://github.com/w7corp/easywechat/workflows/Lint/badge.svg)](https://github.com/w7corp/easywechat/actions)
+[![Latest Stable Version](https://poser.pugx.org/w7corp/easywechat/v/stable.svg)](https://packagist.org/packages/w7corp/easywechat)
+[![Latest Unstable Version](https://poser.pugx.org/w7corp/easywechat/v/unstable.svg)](https://packagist.org/packages/w7corp/easywechat)
+[![Total Downloads](https://poser.pugx.org/w7corp/easywechat/downloads)](https://packagist.org/packages/w7corp/easywechat)
+[![License](https://poser.pugx.org/w7corp/easywechat/license)](https://packagist.org/packages/w7corp/easywechat)
 
-[![Test Status](https://github.com/overtrue/wechat/workflows/Test/badge.svg)](https://github.com/overtrue/wechat/actions) 
-[![Lint Status](https://github.com/overtrue/wechat/workflows/Lint/badge.svg)](https://github.com/overtrue/wechat/actions) 
-[![Latest Stable Version](https://poser.pugx.org/overtrue/wechat/v/stable.svg)](https://packagist.org/packages/overtrue/wechat) 
-[![Latest Unstable Version](https://poser.pugx.org/overtrue/wechat/v/unstable.svg)](https://packagist.org/packages/overtrue/wechat)
-[![Scrutinizer Code Quality](https://scrutinizer-ci.com/g/overtrue/wechat/badges/quality-score.png?b=master)](https://scrutinizer-ci.com/g/overtrue/wechat/?branch=master) 
-[![Code Coverage](https://scrutinizer-ci.com/g/overtrue/wechat/badges/coverage.png?b=master)](https://scrutinizer-ci.com/g/overtrue/wechat/?branch=master) 
-[![Total Downloads](https://poser.pugx.org/overtrue/wechat/downloads)](https://packagist.org/packages/overtrue/wechat) 
-[![License](https://poser.pugx.org/overtrue/wechat/license)](https://packagist.org/packages/overtrue/wechat) 
+## 环境需求
 
+- PHP >= 8.4
+- [Composer](https://getcomposer.org/) >= 2.0
 
-## Requirement
+## 安装
 
-1. PHP >= 7.1
-2. **[Composer](https://getcomposer.org/)**
-3. openssl 拓展
-4. fileinfo 拓展（素材管理模块需要用到）
-
-## Installation
-
-```shell
-$ composer require "overtrue/wechat:^4.2" -vvv
+```bash
+composer require w7corp/easywechat
 ```
 
-## Usage
+## 使用示例
 
-基本使用（以服务端为例）:
+基本使用（以公众号服务端为例）:
 
 ```php
 <?php
 
-use EasyWeChat\Factory;
+use EasyWeChat\OfficialAccount\Application;
 
-$options = [
-    'app_id'    => 'wx3cf0f39249eb0exxx',
-    'secret'    => 'f1c242f4f28f735d4687abb469072xxx',
-    'token'     => 'easywechat',
-    'log' => [
-        'level' => 'debug',
-        'file'  => '/tmp/easywechat.log',
-    ],
-    // ...
+$config = [
+    'app_id' => 'wx3cf0f39249eb0exxx',
+    'secret' => 'f1c242f4f28f735d4687abb469072xxx',
+    'aes_key' => 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+    'token' => 'easywechat',
 ];
 
-$app = Factory::officialAccount($options);
+$app = new Application($config);
 
-$server = $app->server;
-$user = $app->user;
+$server = $app->getServer();
 
-$server->push(function($message) use ($user) {
-    $fromUser = $user->get($message['FromUserName']);
+$server->with(fn() => "您好！EasyWeChat！");
 
-    return "{$fromUser->nickname} 您好！欢迎关注 overtrue!";
-});
-
-$server->serve()->send();
+$response = $server->serve();
 ```
 
-更多请参考 [https://www.easywechat.com/](https://www.easywechat.com/)。
+## 文档和链接
 
-## Documentation
+[官网](https://easywechat.com) · [讨论](https://github.com/w7corp/easywechat/discussions) · [更新策略](https://github.com/w7corp/easywechat/security/policy)
 
-[官网](https://www.easywechat.com)  · [教程](https://www.easywechat.com/tutorials)  ·  [讨论](https://yike.io/)  ·  [微信公众平台](https://mp.weixin.qq.com/wiki)  ·  [WeChat Official](http://admin.wechat.com/wiki)
+## :heart: 支持我
 
-## Integration
-
-[Laravel 5 拓展包: overtrue/laravel-wechat](https://github.com/overtrue/laravel-wechat)
-
-## Contributors
-
-This project exists thanks to all the people who contribute. [[Contribute](CONTRIBUTING.md)].
-<a href="https://github.com/overtrue/wechat/graphs/contributors"><img src="https://opencollective.com/wechat/contributors.svg?width=890" /></a>
+如果你喜欢我的项目并想支持它，[点击这里 :heart:](https://github.com/sponsors/overtrue)
 
 
-## PHP 扩展包开发
+## 可爱的贡献者们
 
-> 想知道如何从零开始构建 PHP 扩展包？
->
-> 请关注我的实战课程，我会在此课程中分享一些扩展开发经验 —— [《PHP 扩展包实战教程 - 从入门到发布》](https://learnku.com/courses/creating-package)
-
+<a href="https://github.com/w7corp/easywechat/graphs/contributors"><img src="https://opencollective.com/wechat/contributors.svg?width=890" /></a>
 
 ## License
 
 MIT
-
-
-[![FOSSA Status](https://app.fossa.io/api/projects/git%2Bgithub.com%2Fovertrue%2Fwechat.svg?type=large)](https://app.fossa.io/projects/git%2Bgithub.com%2Fovertrue%2Fwechat?ref=badge_large)

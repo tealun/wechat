@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 /*
  * This file is part of the overtrue/wechat.
  *
@@ -10,7 +12,7 @@
  */
 
 define('TEST_ROOT', __DIR__);
-define('STUBS_ROOT', __DIR__.'/stubs');
+define('STUBS_ROOT', __DIR__.'/fixtures');
 
 $_SERVER['HTTP_HOST'] = 'localhost';
 

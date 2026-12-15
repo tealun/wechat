@@ -1,219 +1,223 @@
 <?php
 
-/*
- * This file is part of the overtrue/wechat.
- *
- * (c) overtrue <i@overtrue.me>
- *
- * This source file is subject to the MIT license that is bundled
- * with this source code in the file LICENSE.
- */
+declare(strict_types=1);
 
 namespace EasyWeChat\Kernel;
 
+use const OPENSSL_NO_PADDING;
+use const SORT_STRING;
+
 use EasyWeChat\Kernel\Exceptions\RuntimeException;
-use EasyWeChat\Kernel\Support\AES;
-use function EasyWeChat\Kernel\Support\str_random;
-use EasyWeChat\Kernel\Support\XML;
+use EasyWeChat\Kernel\Support\Pkcs7;
+use EasyWeChat\Kernel\Support\Str;
+use EasyWeChat\Kernel\Support\Xml;
+use Exception;
 use Throwable;
 
+use function array_key_exists;
+use function array_map;
+use function base64_decode;
+use function base64_encode;
+use function implode;
+use function is_array;
+use function is_int;
+use function openssl_decrypt;
+use function openssl_encrypt;
+use function pack;
+use function random_bytes;
+use function sha1;
+use function sort;
+use function strlen;
+use function substr;
+use function time;
+use function trim;
+use function unpack;
+
 /**
- * Class Encryptor.
- *
- * @author overtrue <i@overtrue.me>
+ * @link https://developers.weixin.qq.com/doc/offiaccount/Message_Management/Message_encryption_and_decryption_instructions.html
+ * @link https://developer.work.weixin.qq.com/document/path/96211
  */
 class Encryptor
 {
-    const ERROR_INVALID_SIGNATURE = -40001; // Signature verification failed
-    const ERROR_PARSE_XML = -40002; // Parse XML failed
-    const ERROR_CALC_SIGNATURE = -40003; // Calculating the signature failed
-    const ERROR_INVALID_AES_KEY = -40004; // Invalid AESKey
-    const ERROR_INVALID_APP_ID = -40005; // Check AppID failed
-    const ERROR_ENCRYPT_AES = -40006; // AES EncryptionInterface failed
-    const ERROR_DECRYPT_AES = -40007; // AES decryption failed
-    const ERROR_INVALID_XML = -40008; // Invalid XML
-    const ERROR_BASE64_ENCODE = -40009; // Base64 encoding failed
-    const ERROR_BASE64_DECODE = -40010; // Base64 decoding failed
-    const ERROR_XML_BUILD = -40011; // XML build failed
-    const ILLEGAL_BUFFER = -41003; // Illegal buffer
+    public const ERROR_INVALID_SIGNATURE = -40001; // Signature verification failed
 
-    /**
-     * App id.
-     *
-     * @var string
-     */
-    protected $appId;
+    public const ERROR_PARSE_XML = -40002; // Parse XML failed
 
-    /**
-     * App token.
-     *
-     * @var string
-     */
-    protected $token;
+    public const ERROR_CALC_SIGNATURE = -40003; // Calculating the signature failed
 
-    /**
-     * @var string
-     */
-    protected $aesKey;
+    public const ERROR_INVALID_AES_KEY = -40004; // Invalid AESKey
 
-    /**
-     * Block size.
-     *
-     * @var int
-     */
-    protected $blockSize = 32;
+    public const ERROR_INVALID_APP_ID = -40005; // Check AppID failed
 
-    /**
-     * Constructor.
-     *
-     * @param string      $appId
-     * @param string|null $token
-     * @param string|null $aesKey
-     */
-    public function __construct(string $appId, string $token = null, string $aesKey = null)
+    public const ERROR_ENCRYPT_AES = -40006; // AES EncryptionInterface failed
+
+    public const ERROR_DECRYPT_AES = -40007; // AES decryption failed
+
+    public const ERROR_INVALID_XML = -40008; // Invalid XML
+
+    public const ERROR_BASE64_ENCODE = -40009; // Base64 encoding failed
+
+    public const ERROR_BASE64_DECODE = -40010; // Base64 decoding failed
+
+    public const ERROR_XML_BUILD = -40011; // XML build failed
+
+    public const ERROR_JSON_BUILD = -40012; // JOSN build failed
+
+    public const ILLEGAL_BUFFER = -41003; // Illegal buffer
+
+    /** AES block size in bytes */
+    private const BLOCK_SIZE = 16;
+
+    protected string $appId;
+
+    protected string $token;
+
+    protected string $aesKey;
+
+    protected ?string $receiveId = null;
+
+    public function __construct(string $appId, string $token, string $aesKey, ?string $receiveId = null)
     {
         $this->appId = $appId;
         $this->token = $token;
-        $this->aesKey = base64_decode($aesKey.'=', true);
+        $this->receiveId = $receiveId;
+        $this->aesKey = base64_decode($aesKey.'=', true) ?: '';
     }
 
-    /**
-     * Get the app token.
-     *
-     * @return string
-     */
     public function getToken(): string
     {
         return $this->token;
     }
 
     /**
-     * Encrypt the message and return XML.
-     *
-     * @param string $xml
-     * @param string $nonce
-     * @param int    $timestamp
-     *
-     * @return string
-     *
-     * @throws \EasyWeChat\Kernel\Exceptions\RuntimeException
+     * @throws RuntimeException
+     * @throws Exception
      */
-    public function encrypt($xml, $nonce = null, $timestamp = null): string
+    public function encrypt(string $plaintext, ?string $nonce = null, int|string|null $timestamp = null, string $messageType = 'xml'): string
     {
-        try {
-            $xml = $this->pkcs7Pad(str_random(16).pack('N', strlen($xml)).$xml.$this->appId, $this->blockSize);
+        return $messageType === 'xml' ?
+            $this->encryptAsXml($plaintext, $nonce, $timestamp) :
+            $this->encryptAsJson($plaintext, $nonce, $timestamp);
+    }
 
-            $encrypted = base64_encode(AES::encrypt(
-                $xml,
-                $this->aesKey,
-                substr($this->aesKey, 0, 16),
-                OPENSSL_NO_PADDING
-            ));
-            // @codeCoverageIgnoreStart
-        } catch (Throwable $e) {
-            throw new RuntimeException($e->getMessage(), self::ERROR_ENCRYPT_AES);
-        }
-        // @codeCoverageIgnoreEnd
-
-        !is_null($nonce) || $nonce = substr($this->appId, 0, 10);
-        !is_null($timestamp) || $timestamp = time();
+    public function encryptAsXml(string $plaintext, ?string $nonce = null, int|string|null $timestamp = null): string
+    {
+        $encrypted = $this->encryptAsArray($plaintext, $nonce, $timestamp);
 
         $response = [
-            'Encrypt' => $encrypted,
-            'MsgSignature' => $this->signature($this->token, $timestamp, $nonce, $encrypted),
-            'TimeStamp' => $timestamp,
-            'Nonce' => $nonce,
+            'Encrypt' => $encrypted['ciphertext'],
+            'MsgSignature' => $encrypted['signature'],
+            'TimeStamp' => $encrypted['timestamp'],
+            'Nonce' => $encrypted['nonce'],
         ];
 
-        //生成响应xml
-        return XML::build($response);
+        return Xml::build($response);
+    }
+
+    public function encryptAsJson(string $plaintext, ?string $nonce = null, int|string|null $timestamp = null): string
+    {
+        $encrypted = $this->encryptAsArray($plaintext, $nonce, $timestamp);
+
+        $response = [
+            'encrypt' => $encrypted['ciphertext'],
+            'msgsignature' => $encrypted['signature'],
+            'timestamp' => $encrypted['timestamp'],
+            'nonce' => $encrypted['nonce'],
+        ];
+
+        $jsonStr = json_encode($response, JSON_UNESCAPED_UNICODE);
+
+        if ($jsonStr === false) {
+            throw new RuntimeException('Invalid json data.', self::ERROR_JSON_BUILD);
+        }
+
+        return $jsonStr;
     }
 
     /**
-     * Decrypt message.
-     *
-     * @param string $content
-     * @param string $msgSignature
-     * @param string $nonce
-     * @param string $timestamp
-     *
-     * @return string
-     *
-     * @throws \EasyWeChat\Kernel\Exceptions\RuntimeException
+     * @throws RuntimeException
      */
-    public function decrypt($content, $msgSignature, $nonce, $timestamp): string
+    public function encryptAsArray(string $plaintext, ?string $nonce = null, int|string|null $timestamp = null): array
     {
-        $signature = $this->signature($this->token, $timestamp, $nonce, $content);
+        try {
+            $plaintext = Pkcs7::padding(
+                random_bytes(self::BLOCK_SIZE).pack('N', strlen($plaintext)).$plaintext.$this->appId,
+                blockSize: strlen($this->aesKey)
+            );
+            $ciphertext = base64_encode(
+                openssl_encrypt(
+                    $plaintext,
+                    'aes-256-cbc',
+                    $this->aesKey,
+                    OPENSSL_NO_PADDING,
+                    iv: substr($this->aesKey, 0, self::BLOCK_SIZE)
+                ) ?: ''
+            );
+        } catch (Throwable $e) {
+            throw new RuntimeException($e->getMessage(), self::ERROR_ENCRYPT_AES);
+        }
+
+        $nonce ??= Str::random();
+        $timestamp ??= time();
+
+        return [
+            'ciphertext' => $ciphertext,
+            'signature' => $this->createSignature($this->token, $timestamp, $nonce, $ciphertext),
+            'timestamp' => $timestamp,
+            'nonce' => $nonce,
+        ];
+    }
+
+    public function createSignature(string|int ...$attributes): string
+    {
+        $attributes = array_map(
+            static fn (string|int $attribute): string => (string) $attribute,
+            $attributes
+        );
+
+        sort($attributes, SORT_STRING);
+
+        return sha1(implode('', $attributes));
+    }
+
+    /**
+     * @throws RuntimeException
+     */
+    public function decrypt(string $ciphertext, string $msgSignature, string $nonce, int|string $timestamp): string
+    {
+        $signature = $this->createSignature($this->token, $timestamp, $nonce, $ciphertext);
 
         if ($signature !== $msgSignature) {
             throw new RuntimeException('Invalid Signature.', self::ERROR_INVALID_SIGNATURE);
         }
 
-        $decrypted = AES::decrypt(
-            base64_decode($content, true),
-            $this->aesKey,
-            substr($this->aesKey, 0, 16),
-            OPENSSL_NO_PADDING
+        $plaintext = Pkcs7::unpadding(
+            openssl_decrypt(
+                base64_decode($ciphertext, true) ?: '',
+                'aes-256-cbc',
+                $this->aesKey,
+                OPENSSL_NO_PADDING,
+                iv: substr($this->aesKey, 0, self::BLOCK_SIZE)
+            ) ?: '',
+            blockSize: strlen($this->aesKey)
         );
-        $result = $this->pkcs7Unpad($decrypted);
-        $content = substr($result, 16, strlen($result));
-        $contentLen = unpack('N', substr($content, 0, 4))[1];
+        $plaintext = substr($plaintext, self::BLOCK_SIZE);
 
-        if (trim(substr($content, $contentLen + 4)) !== $this->appId) {
+        if (strlen($plaintext) < 4) {
+            throw new RuntimeException('Illegal buffer.', self::ILLEGAL_BUFFER);
+        }
+
+        $header = unpack('N', substr($plaintext, 0, 4));
+        $contentLength = is_array($header) && array_key_exists(1, $header) ? $header[1] : null;
+
+        if (! is_int($contentLength) || $contentLength < 0 || strlen($plaintext) < $contentLength + 4) {
+            throw new RuntimeException('Illegal buffer.', self::ILLEGAL_BUFFER);
+        }
+
+        if ($this->receiveId && trim(substr($plaintext, $contentLength + 4)) !== $this->receiveId) {
             throw new RuntimeException('Invalid appId.', self::ERROR_INVALID_APP_ID);
         }
 
-        return substr($content, 4, $contentLen);
-    }
-
-    /**
-     * Get SHA1.
-     *
-     * @return string
-     */
-    public function signature(): string
-    {
-        $array = func_get_args();
-        sort($array, SORT_STRING);
-
-        return sha1(implode($array));
-    }
-
-    /**
-     * PKCS#7 pad.
-     *
-     * @param string $text
-     * @param int    $blockSize
-     *
-     * @return string
-     *
-     * @throws \EasyWeChat\Kernel\Exceptions\RuntimeException
-     */
-    public function pkcs7Pad(string $text, int $blockSize): string
-    {
-        if ($blockSize > 256) {
-            throw new RuntimeException('$blockSize may not be more than 256');
-        }
-        $padding = $blockSize - (strlen($text) % $blockSize);
-        $pattern = chr($padding);
-
-        return $text.str_repeat($pattern, $padding);
-    }
-
-    /**
-     * PKCS#7 unpad.
-     *
-     * @param string $text
-     *
-     * @return string
-     */
-    public function pkcs7Unpad(string $text): string
-    {
-        $pad = ord(substr($text, -1));
-        if ($pad < 1 || $pad > $this->blockSize) {
-            $pad = 0;
-        }
-
-        return substr($text, 0, (strlen($text) - $pad));
+        return substr($plaintext, 4, $contentLength);
     }
 }

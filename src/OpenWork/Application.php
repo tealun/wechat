@@ -1,85 +1,396 @@
 <?php
 
-/*
- * This file is part of the overtrue/wechat.
- *
- * (c) overtrue <i@overtrue.me>
- *
- * This source file is subject to the MIT license that is bundled
- * with this source code in the file LICENSE.
- */
+declare(strict_types=1);
 
 namespace EasyWeChat\OpenWork;
 
-use EasyWeChat\Kernel\ServiceContainer;
-use EasyWeChat\OpenWork\Work\Application as Work;
+use EasyWeChat\Kernel\Contracts\AccessToken as AccessTokenInterface;
+use EasyWeChat\Kernel\Contracts\Server as ServerInterface;
+use EasyWeChat\Kernel\Exceptions\HttpException;
+use EasyWeChat\Kernel\HttpClient\AccessTokenAwareClient;
+use EasyWeChat\Kernel\Traits\InteractsWithWeChatApiClient;
+use EasyWeChat\Kernel\Traits\InteractWithCache;
+use EasyWeChat\Kernel\Traits\InteractWithClient;
+use EasyWeChat\Kernel\Traits\InteractWithConfig;
+use EasyWeChat\Kernel\Traits\InteractWithHttpClient;
+use EasyWeChat\Kernel\Traits\ResetsResolvedDependencies;
+use EasyWeChat\Kernel\Traits\SynchronizesServerRequest;
+use EasyWeChat\OpenWork\Contracts\Account as AccountInterface;
+use EasyWeChat\OpenWork\Contracts\Application as ApplicationInterface;
+use EasyWeChat\OpenWork\Contracts\SuiteTicket as SuiteTicketInterface;
+use Overtrue\Socialite\Contracts\ProviderInterface as SocialiteProviderInterface;
+use Overtrue\Socialite\Providers\OpenWeWork;
+use Psr\Log\LoggerAwareTrait;
 
-/**
- * Application.
- *
- * @author xiaomin <keacefull@gmail.com>
- *
- * @property \EasyWeChat\OpenWork\Server\Guard            $server
- * @property \EasyWeChat\OpenWork\Corp\Client             $corp
- * @property \EasyWeChat\OpenWork\Provider\Client         $provider
- * @property \EasyWeChat\OpenWork\SuiteAuth\AccessToken   $suite_access_token
- * @property \EasyWeChat\OpenWork\Auth\AccessToken        $provider_access_token
- * @property \EasyWeChat\OpenWork\SuiteAuth\SuiteTicket   $suite_ticket
- * @property \EasyWeChat\OpenWork\MiniProgram\Auth\Client $mini_program
- */
-class Application extends ServiceContainer
+use function array_merge;
+
+class Application implements ApplicationInterface
 {
-    /**
-     * @var array
-     */
-    protected $providers = [
-        Auth\ServiceProvider::class,
-        SuiteAuth\ServiceProvider::class,
-        Server\ServiceProvider::class,
-        Corp\ServiceProvider::class,
-        Provider\ServiceProvider::class,
-        MiniProgram\ServiceProvider::class,
-    ];
+    use InteractsWithWeChatApiClient;
+    use InteractWithCache;
+    use InteractWithClient;
+    use InteractWithConfig;
+    use InteractWithHttpClient;
+    use LoggerAwareTrait;
+    use ResetsResolvedDependencies;
+    use SynchronizesServerRequest;
 
-    /**
-     * @var array
-     */
-    protected $defaultConfig = [
-        // http://docs.guzzlephp.org/en/stable/request-options.html
-        'http' => [
-            'base_uri' => 'https://qyapi.weixin.qq.com/',
-        ],
-    ];
+    protected ?ServerInterface $server = null;
 
-    /**
-     * Creates the miniProgram application.
-     *
-     * @return \EasyWeChat\Work\MiniProgram\Application
-     */
-    public function miniProgram(): \EasyWeChat\Work\MiniProgram\Application
+    protected bool $usesCustomServer = false;
+
+    protected ?AccountInterface $account = null;
+
+    protected bool $usesCustomAccount = false;
+
+    protected ?Encryptor $encryptor = null;
+
+    protected bool $usesCustomEncryptor = false;
+
+    protected ?SuiteEncryptor $suiteEncryptor = null;
+
+    protected bool $usesCustomSuiteEncryptor = false;
+
+    protected ?SuiteTicketInterface $suiteTicket = null;
+
+    protected bool $usesCustomSuiteTicket = false;
+
+    protected ?AccessTokenInterface $accessToken = null;
+
+    protected bool $usesCustomProviderAccessToken = false;
+
+    protected ?AccessTokenInterface $suiteAccessToken = null;
+
+    protected bool $usesCustomSuiteAccessToken = false;
+
+    protected ?AuthorizerAccessToken $authorizerAccessToken = null;
+
+    public function getAccount(): AccountInterface
     {
-        return new \EasyWeChat\Work\MiniProgram\Application($this->getConfig());
+        if (! $this->account) {
+            $this->account = new Account(
+                corpId: $this->getStringConfig('corp_id'),
+                providerSecret: $this->getStringConfig('provider_secret'),
+                suiteId: $this->getStringConfig('suite_id'),
+                suiteSecret: $this->getStringConfig('suite_secret'),
+                token: $this->getStringConfig('token'),
+                aesKey: $this->getStringConfig('aes_key'),
+            );
+            $this->usesCustomAccount = false;
+        }
+
+        return $this->account;
+    }
+
+    public function setAccount(AccountInterface $account): static
+    {
+        $this->account = $account;
+        $this->usesCustomAccount = true;
+        $this->refreshDerivedDependenciesAfterAccountUpdated();
+
+        return $this;
+    }
+
+    public function getEncryptor(): Encryptor
+    {
+        if (! $this->encryptor) {
+            $this->encryptor = new Encryptor(
+                corpId: $this->getAccount()->getCorpId(),
+                token: $this->getAccount()->getToken(),
+                aesKey: $this->getAccount()->getAesKey(),
+            );
+            $this->usesCustomEncryptor = false;
+        }
+
+        return $this->encryptor;
+    }
+
+    public function setEncryptor(Encryptor $encryptor): static
+    {
+        $this->encryptor = $encryptor;
+        $this->usesCustomEncryptor = true;
+
+        return $this;
+    }
+
+    public function getSuiteEncryptor(): SuiteEncryptor
+    {
+        if (! $this->suiteEncryptor) {
+            $this->suiteEncryptor = new SuiteEncryptor(
+                suiteId: $this->getAccount()->getSuiteId(),
+                token: $this->getAccount()->getToken(),
+                aesKey: $this->getAccount()->getAesKey(),
+            );
+            $this->usesCustomSuiteEncryptor = false;
+        }
+
+        return $this->suiteEncryptor;
+    }
+
+    public function setSuiteEncryptor(SuiteEncryptor $encryptor): static
+    {
+        $this->suiteEncryptor = $encryptor;
+        $this->usesCustomSuiteEncryptor = true;
+
+        return $this;
+    }
+
+    public function getServer(): Server|ServerInterface
+    {
+        if (! $this->server) {
+            $this->server = new Server(
+                encryptor: $this->getSuiteEncryptor(),
+                providerEncryptor: $this->getEncryptor(),
+                request: $this->getRequest(),
+            );
+            $this->usesCustomServer = false;
+
+            $this->server->withDefaultSuiteTicketHandler(function (Message $message, \Closure $next): mixed {
+                if ($message->SuiteId === $this->getAccount()->getSuiteId()) {
+                    $this->getSuiteTicket()->setTicket($message->SuiteTicket);
+                }
+
+                return $next($message);
+            });
+        }
+
+        return $this->server;
+    }
+
+    public function setServer(ServerInterface $server): static
+    {
+        $this->server = $server;
+        $this->usesCustomServer = true;
+
+        return $this;
+    }
+
+    public function getProviderAccessToken(): AccessTokenInterface
+    {
+        if (! $this->accessToken) {
+            $this->accessToken = new ProviderAccessToken(
+                corpId: $this->getAccount()->getCorpId(),
+                providerSecret: $this->getAccount()->getProviderSecret(),
+                cache: $this->getCache(),
+                httpClient: $this->getHttpClient(),
+            );
+            $this->usesCustomProviderAccessToken = false;
+        }
+
+        return $this->accessToken;
+    }
+
+    public function setProviderAccessToken(AccessTokenInterface $accessToken): static
+    {
+        $this->accessToken = $accessToken;
+        $this->usesCustomProviderAccessToken = true;
+        $this->resetClient();
+
+        return $this;
+    }
+
+    public function getSuiteAccessToken(): AccessTokenInterface
+    {
+        if (! $this->suiteAccessToken) {
+            $this->suiteAccessToken = new SuiteAccessToken(
+                suiteId: $this->getAccount()->getSuiteId(),
+                suiteSecret: $this->getAccount()->getSuiteSecret(),
+                suiteTicket: $this->getSuiteTicket(),
+                cache: $this->getCache(),
+                httpClient: $this->getHttpClient(),
+            );
+            $this->usesCustomSuiteAccessToken = false;
+        }
+
+        return $this->suiteAccessToken;
+    }
+
+    public function setSuiteAccessToken(AccessTokenInterface $accessToken): static
+    {
+        $this->suiteAccessToken = $accessToken;
+        $this->usesCustomSuiteAccessToken = true;
+
+        return $this;
+    }
+
+    public function getSuiteTicket(): SuiteTicketInterface
+    {
+        if (! $this->suiteTicket) {
+            $this->suiteTicket = new SuiteTicket(
+                suiteId: $this->getAccount()->getSuiteId(),
+                cache: $this->getCache(),
+            );
+            $this->usesCustomSuiteTicket = false;
+        }
+
+        return $this->suiteTicket;
+    }
+
+    public function setSuiteTicket(SuiteTicketInterface $suiteTicket): SuiteTicketInterface
+    {
+        $this->suiteTicket = $suiteTicket;
+        $this->usesCustomSuiteTicket = true;
+
+        return $this->suiteTicket;
     }
 
     /**
-     * @param string $authCorpId    企业 corp_id
-     * @param string $permanentCode 企业永久授权码
-     *
-     * @return Work
+     * @throws HttpException
      */
-    public function work(string $authCorpId, string $permanentCode): Work
+    public function getAuthorization(
+        string $corpId,
+        string $permanentCode,
+        ?AccessTokenInterface $suiteAccessToken = null
+    ): Authorization {
+        $suiteAccessToken = $suiteAccessToken ?? $this->getSuiteAccessToken();
+
+        $response = $this->getHttpClient()->request('POST', 'cgi-bin/service/get_auth_info', [
+            'query' => [
+                'suite_access_token' => $suiteAccessToken->getToken(),
+            ],
+            'json' => [
+                'auth_corpid' => $corpId,
+                'permanent_code' => $permanentCode,
+            ],
+        ])->toArray(false);
+
+        if (empty($response['auth_corp_info'])) {
+            throw new HttpException('Failed to get auth_corp_info: '.json_encode($response, JSON_UNESCAPED_UNICODE));
+        }
+
+        return new Authorization($response);
+    }
+
+    public function getAuthorizerAccessToken(
+        string $corpId,
+        string $permanentCode,
+        ?AccessTokenInterface $suiteAccessToken = null
+    ): AuthorizerAccessToken {
+        $suiteAccessToken = $suiteAccessToken ?? $this->getSuiteAccessToken();
+
+        return new AuthorizerAccessToken(
+            corpId: $corpId,
+            permanentCodeOrAccessToken: $permanentCode,
+            suiteAccessToken: $suiteAccessToken,
+            cache: $this->getCache(),
+            httpClient: $this->getHttpClient(),
+        );
+    }
+
+    public function createClient(): AccessTokenAwareClient
     {
-        return new Work($authCorpId, $permanentCode, $this);
+        return $this->createErrcodeAwareClient($this->getProviderAccessToken());
+    }
+
+    public function getAuthorizerClient(string $corpId, string $permanentCode, ?AccessTokenInterface $suiteAccessToken = null): AccessTokenAwareClient
+    {
+        return $this->createErrcodeAwareClient(
+            $this->getAuthorizerAccessToken($corpId, $permanentCode, $suiteAccessToken)
+        );
+    }
+
+    public function getJsApiTicket(string $corpId, string $permanentCode, ?AccessTokenInterface $suiteAccessToken = null): JsApiTicket
+    {
+        return new JsApiTicket(
+            corpId: $corpId,
+            cache: $this->getCache(),
+            httpClient: $this->getAuthorizerClient($corpId, $permanentCode, $suiteAccessToken),
+        );
+    }
+
+    public function getOAuth(
+        string $suiteId,
+        ?AccessTokenInterface $suiteAccessToken = null
+    ): SocialiteProviderInterface {
+        $account = $this->getAccount();
+
+        return $this->configureOpenWorkOAuthProvider(new OAuthProvider(array_filter([
+            'client_id' => $suiteId,
+            'suite_id' => $suiteId,
+            'suite_secret' => $account->getSuiteSecret(),
+            'redirect_url' => $this->config->get('oauth.redirect_url'),
+            'base_url' => $this->config->get('http.base_uri'),
+        ])), $suiteAccessToken)->scopes($this->getStringListConfig('oauth.scopes', ['snsapi_base']));
+    }
+
+    public function getCorpOAuth(
+        string $corpId,
+        ?AccessTokenInterface $suiteAccessToken = null
+    ): SocialiteProviderInterface {
+        $account = $this->getAccount();
+
+        return $this->configureOpenWorkOAuthProvider(new OAuthProvider(array_filter([
+            'client_id' => $corpId,
+            'suite_id' => $account->getSuiteId(),
+            'suite_secret' => $account->getSuiteSecret(),
+            'redirect_url' => $this->config->get('oauth.redirect_url'),
+            'base_url' => $this->config->get('http.base_uri'),
+        ])), $suiteAccessToken)->scopes($this->getStringListConfig('oauth.scopes', ['snsapi_base']));
     }
 
     /**
-     * @param string $method
-     * @param array  $arguments
-     *
-     * @return mixed
+     * @return array<string, mixed>
      */
-    public function __call($method, $arguments)
+    protected function getHttpClientDefaultOptions(): array
     {
-        return $this['base']->$method(...$arguments);
+        return array_merge(
+            ['base_uri' => 'https://qyapi.weixin.qq.com/'],
+            (array) $this->config->get('http', [])
+        );
+    }
+
+    protected function afterHttpClientUpdated(): void
+    {
+        $this->resetClient();
+    }
+
+    protected function afterConfigUpdated(): void
+    {
+        $this->resetHttpClient();
+        $this->resetClient();
+
+        if (! $this->usesCustomAccount) {
+            $this->account = null;
+            $this->resetResolvedDependencies([
+                [$this->usesCustomEncryptor, fn (): mixed => $this->encryptor = null],
+                [$this->usesCustomSuiteEncryptor, fn (): mixed => $this->suiteEncryptor = null],
+                [$this->usesCustomServer, fn (): mixed => $this->server = null],
+                [$this->usesCustomSuiteTicket, fn (): mixed => $this->suiteTicket = null],
+            ]);
+        }
+
+        $this->resetResolvedDependencies([
+            [$this->usesCustomProviderAccessToken, fn (): mixed => $this->accessToken = null],
+            [$this->usesCustomSuiteAccessToken, fn (): mixed => $this->suiteAccessToken = null],
+        ]);
+    }
+
+    protected function refreshDerivedDependenciesAfterAccountUpdated(): void
+    {
+        $this->resetResolvedDependencies([
+            [$this->usesCustomEncryptor, fn (): mixed => $this->encryptor = null],
+            [$this->usesCustomSuiteEncryptor, fn (): mixed => $this->suiteEncryptor = null],
+            [$this->usesCustomServer, fn (): mixed => $this->server = null],
+            [$this->usesCustomProviderAccessToken, fn (): mixed => $this->accessToken = null],
+            [$this->usesCustomSuiteAccessToken, fn (): mixed => $this->suiteAccessToken = null],
+            [$this->usesCustomSuiteTicket, fn (): mixed => $this->suiteTicket = null],
+        ]);
+
+        $this->resetClient();
+    }
+
+    protected function configureOpenWorkOAuthProvider(
+        OpenWeWork $provider,
+        ?AccessTokenInterface $suiteAccessToken = null,
+    ): OpenWeWork {
+        if ($suiteAccessToken) {
+            $provider->withSuiteAccessToken($suiteAccessToken->getToken());
+        } elseif ($provider instanceof OAuthProvider) {
+            $provider->withSuiteAccessTokenResolver(
+                fn (): string => $this->getSuiteAccessToken()->getToken()
+            );
+        }
+
+        return $provider;
     }
 }
